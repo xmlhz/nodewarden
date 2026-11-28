@@ -27,9 +27,15 @@ class_name = "NotificationsHub"
 name = "BACKUP_TRANSFER_RUNNER"
 class_name = "BackupTransferRunner"
 
+# 主存储：R2 桶（附件 / Send 文件）
 [[r2_buckets]]
 binding = "ATTACHMENTS"
 bucket_name = "nodewarden-attachments"
+
+# 可选兜底：KV 命名空间，R2 不可用时的退路
+[[kv_namespaces]]
+binding = "ATTACHMENTS_KV"
+id = "b46a5c2622444858bc05771fda93c9a1"
 
 [[migrations]]
 tag = "v1-notifications-hub"
