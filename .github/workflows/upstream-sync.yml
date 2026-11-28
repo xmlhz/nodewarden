@@ -1,0 +1,86 @@
+name: Sync upstream
+
+# 每天 18:00 UTC（北京时间 02:00）把 shuaiplus/nodewarden 的 main 合进来。
+# 合并成功会推送 main → Cloudflare Workers Builds 自动构建部署。
+#
+# 两条保护：
+# 1. wrangler.toml / wrangler.kv.toml 冲突时保留本地版本（里面绑定了自己的 D1 / KV / R2）
+# 2. .github/workflows 一律保留本地版本 —— GITHUB_TOKEN 没有修改 workflow 文件的权限，
+#    上游若改动 workflow，直接推会被 GitHub 拒绝。
+# 其它文件冲突时中止合并并让任务失败，绝不强推。
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          set -euo pipefail
+
+          git config user.name "upstream-sync-bot"
+          git config user.email "actions@users.noreply.github.com"
+
+          git remote add upstream https://github.com/shuaiplus/nodewarden.git 2>/dev/null || true
+          git fetch --no-tags upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "已是最新，无需同步"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git merge --no-commit --no-ff upstream/main; then
+            mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
+            echo "冲突文件：${conflicts[*]:-无}"
+            unresolved=0
+            for f in "${conflicts[@]}"; do
+              case "$f" in
+                wrangler.toml|wrangler.kv.toml)
+                  echo "保留本地部署配置：$f"
+                  git checkout --ours -- "$f"
+                  git add "$f"
+                  ;;
+                *)
+                  unresolved=1
+                  ;;
+              esac
+            done
+            if [ "$unresolved" -ne 0 ]; then
+              git merge --abort
+              echo "::error::上游更新与本地代码冲突，已中止合并，请手动处理"
+              exit 1
+            fi
+          fi
+
+          # 强制保留本仓库自己的 workflow 文件
+          git checkout "$GITHUB_SHA" -- .github/workflows
+          git add -A .github/workflows
+          git clean -fdq .github/workflows || true
+
+          git commit -q -m "chore: sync upstream (keep local deploy config and workflows)"
+          echo "合并完成"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push to main
+        if: steps.merge.outputs.changed == 'true'
+        run: git push origin HEAD:main
